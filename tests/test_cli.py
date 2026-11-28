@@ -1,3 +1,4 @@
+import sys
 from importlib.metadata import version
 
 import pytest
@@ -19,9 +20,9 @@ def test_help_lists_the_commands(capsys):
     out = capsys.readouterr().out
 
     for command, help in [
-        ("init", "start a new assignment"),
-        ("edit", "open the source notebook in marimo's editor"),
-        ("build", "build the student notebook and the autograder zip"),
+        ("init", "Start a new assignment"),
+        ("edit", "Open the source notebook in marimo's editor"),
+        ("build", "Build the student notebook and the autograder zip"),
     ]:
         assert any(line.split() == [command, *help.split()] for line in out.splitlines()), out
 
@@ -80,3 +81,17 @@ def test_autograder_command_takes_gradescope_paths(capsys):
     assert code == 0
     for option in ("--source", "--submission", "--results", "--workdir"):
         assert option in out
+
+
+def test_help_ends_with_the_docs_link(capsys):
+    main(["--help"])
+    out = capsys.readouterr().out
+
+    assert out.rstrip().endswith("Docs: https://mogs.kristia.de")
+    assert "\x1b" not in out
+
+
+def test_help_without_a_stdout(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+
+    assert main(["--help"]) == 0

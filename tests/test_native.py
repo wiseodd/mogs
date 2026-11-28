@@ -44,7 +44,7 @@ def test_main_returns_the_exit_code(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["mogs", "edit", str(missing)])
 
     assert _native.main() == 1
-    assert capsys.readouterr().err == f"Edit failed.\n{missing} does not exist.\n"
+    assert capsys.readouterr().err == f"error: Edit failed\n  {missing} does not exist.\n"
 
 
 def test_command_prints_version(mogs_script):
@@ -59,7 +59,7 @@ def test_command_runs_the_cli(mogs_script, tmp_path):
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "Edit failed.\nmissing-dir does not exist.\n"
+    assert result.stderr == "error: Edit failed\n  missing-dir does not exist.\n"
 
 
 def test_command_ignores_modules_in_working_directory(mogs_script, tmp_path):

@@ -8,10 +8,17 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# clap's help and errors are taken as text and printed through Python, so no color.
-clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+# clap's help and errors are taken as text, plain and with ANSI colors, and printed through
+# Python, which picks one by the stream.
+clap = { version = "4", default-features = false, features = ["color", "derive", "error-context", "help", "std", "suggestions", "usage"] }
 # The located errors, drawn as rustc draws them.
 annotate-snippets = "0.12"
+# The colors, the same type clap styles with.
+anstyle = "1"
+
+# Windows consoles take ANSI escapes only once asked to.
+[target.'cfg(windows)'.dependencies]
+anstyle-query = "1"
 
 [dev-dependencies]
 tempfile = "3"

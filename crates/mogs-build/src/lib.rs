@@ -12,6 +12,7 @@
 pub mod build;
 pub mod environment;
 mod process;
+pub mod progress;
 pub mod report;
 pub mod templates;
 pub mod zipout;
@@ -247,6 +248,8 @@ pub(crate) mod fake {
         pub found: Option<PathBuf>,
         /// What `tool_install_args` gives.
         pub tool: Vec<String>,
+        /// What `build_inputs` gives.
+        pub inputs: Option<BuildInputs>,
     }
 
     impl PyText for Fake {
@@ -304,11 +307,11 @@ pub(crate) mod fake {
         }
 
         fn read(&self, _folder: &Path) -> Result<(), String> {
-            unimplemented!()
+            Ok(())
         }
 
         fn build_inputs(&self, _assignment: &()) -> Result<BuildInputs, String> {
-            unimplemented!()
+            Ok(self.inputs.clone().expect("the test gives the inputs"))
         }
 
         fn tool_install_args(&self) -> Result<Vec<String>, String> {

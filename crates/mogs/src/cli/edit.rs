@@ -6,7 +6,9 @@ use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
-use super::{failed, print};
+use mogs_cli::style;
+
+use super::{caps_for, failed, print};
 
 /// Write the header of the source notebook at `path`, a file or its folder, from its
 /// requirements file, then run `marimo edit --sandbox` on it and return marimo's exit code.
@@ -44,12 +46,24 @@ fn start<'py>(py: Python<'py>, path: &Path) -> PyResult<Bound<'py, PyAny>> {
         .call_method1("write_header", (&notebook,))?
         .extract()?;
 
+    let color = caps_for(py, true)?.color;
+
     for warning in warnings {
-        let line = PyString::new(py, "Warning: ").add(warning)?.cast_into()?;
+        let label = style::paint(style::WARNING, "warning", color);
+        let line = PyString::new(py, &format!("{label}: "))
+            .add(warning)?
+            .cast_into()?;
         print(py, line, true, "\n")?;
     }
 
     let notebook = notebook.str()?;
+    let verb = style::verb(style::VERB, "Opening", color);
+    let line = PyString::new(py, &format!("{verb} "))
+        .add(&notebook)?
+        .add(" in marimo")?
+        .cast_into()?;
+    print(py, line, true, "\n")?;
+
     let python = py.import("sys")?.getattr("executable")?;
     let args = ["-m", "marimo", "edit", "--sandbox"].map(|arg| PyString::new(py, arg).into_any());
     let command = PyList::new(

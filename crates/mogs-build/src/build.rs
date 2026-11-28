@@ -28,9 +28,10 @@ use std::time::Duration;
 use mogs_schema::{Bundle, FailureReason, Outcome};
 
 use crate::environment::notebook_python;
+use crate::progress::{self, Progress, Step};
 use crate::templates::{RUN_AUTOGRADER, setup_script};
 use crate::zipout::{Deflated, write_zip};
-use crate::{Class, Interpreter, Question, process, report, text};
+use crate::{BuildInputs, Class, Interpreter, Question, process, report, text};
 use crate::{DIST, PARTS};
 
 /// Otter's timestamp in the zip name, e.g. 2026_09_30T12_30_41_890583.
@@ -55,24 +56,154 @@ pub struct Built {
 /// does it replace `dist/student/` and `dist/autograder/`, so only the newest zip is kept. The
 /// caller removes them when the build fails.
 ///
+/// Each step goes to `progress` as it starts and ends.
+///
 /// # Errors
 ///
 /// `BuildError` if the notebook is missing or invalid, `marimo check` fails on the student or
 /// solved copy, or a test fails on the solved copy or they do not finish within the `budget`;
 /// `ConfigError`, `SourceError` and `RequirementsError` from Python; `OSError` if a file
 /// cannot be read or written.
-pub fn build<I: Interpreter>(i: &I, folder: &Path) -> Result<Built, I::Error> {
-    let assignment = i.read(folder)?;
-    let inputs = i.build_inputs(&assignment)?;
+pub fn build<I: Interpreter>(
+    i: &I,
+    folder: &Path,
+    progress: &dyn Progress,
+) -> Result<Built, I::Error> {
+    let (inputs, data) = progress::run(
+        progress,
+        Step::Read,
+        || -> Result<_, I::Error> {
+            // Python may print warnings as it reads the notebook.
+            let inputs = progress::hidden(progress, || -> Result<_, I::Error> {
+                let assignment = i.read(folder)?;
+                i.build_inputs(&assignment)
+            })?;
+            let mut data = Vec::new();
+
+            for (rel, source) in &inputs.data {
+                data.push((rel.clone(), fs::read(source).map_err(|e| i.os(e, source))?));
+            }
+
+            Ok((inputs, data))
+        },
+        |(inputs, _)| Some(contents(&inputs.bundle)),
+    )?;
     let bundle = &inputs.bundle;
     let config = &bundle.config;
 
-    let setup = setup_script(&config.python);
-    let mut data = Vec::new();
+    let stage = tempfile::Builder::new()
+        .prefix("mogs-build-")
+        .tempdir()
+        .map_err(|error| i.io(error))?;
+    let stage = stage.path();
 
-    for (rel, source) in &inputs.data {
-        data.push((rel, fs::read(source).map_err(|e| i.os(e, source))?));
-    }
+    // The check, in the environment of the solved copy's header. The solved copy sits with the
+    // data files, as on Gradescope.
+    let check = stage.join("check");
+    let student_path = check.join("student").join(&config.notebook);
+    let solved_path = check.join("solved").join(&config.notebook);
+    let bundle_path = check.join("bundle.json");
+
+    let python = progress::run(
+        progress,
+        Step::Resolve,
+        || -> Result<_, I::Error> {
+            fs::create_dir(&check).map_err(|e| i.os(e, &check))?;
+            fs::write(&bundle_path, &inputs.bundle_json).map_err(|e| i.os(e, &bundle_path))?;
+
+            for (notebook, text) in [
+                (&student_path, &inputs.student),
+                (&solved_path, &inputs.checked),
+            ] {
+                let parent = notebook.parent().expect("the notebook is in a folder");
+                fs::create_dir(parent).map_err(|e| i.os(e, parent))?;
+                fs::write(notebook, text).map_err(|e| i.os(e, notebook))?;
+            }
+
+            for (rel, bytes) in &data {
+                for copy in ["solved", "student"] {
+                    let path = check.join(copy).join(rel);
+                    let parent = path.parent().expect("the file is in a folder");
+                    fs::create_dir_all(parent).map_err(|e| i.os(e, parent))?;
+                    fs::write(&path, bytes).map_err(|e| i.os(e, &path))?;
+                }
+            }
+
+            notebook_python(i, &solved_path)
+        },
+        |_| None,
+    )?;
+
+    let mut warnings = inputs.warnings.clone();
+
+    let checked = progress::run(
+        progress,
+        Step::Check,
+        || -> Result<_, I::Error> {
+            let mut found = marimo_check(i, &student_path, "student notebook", python.command())?;
+            found.extend(marimo_check(
+                i,
+                &solved_path,
+                "solved notebook",
+                python.command(),
+            )?);
+
+            Ok(found)
+        },
+        |_| None,
+    )?;
+    warnings.extend(checked);
+
+    // The solved copy, not the source: it is what the instructor's test upload sends.
+    progress::run(
+        progress,
+        Step::TestSolved,
+        || check_solution(i, &solved_path, &bundle_path, bundle, python.command()),
+        |passed| Some(format!("{passed} of {} passed", test_count(bundle))),
+    )?;
+
+    // The blank student copy, which should score nothing.
+    let blank = progress::run(
+        progress,
+        Step::TestBlank,
+        || check_blank(i, &student_path, &bundle_path, bundle, python.command()),
+        |blank| {
+            let (passed, total) = blank.passed?;
+            Some(format!("{passed} of {total} passed"))
+        },
+    )?;
+    warnings.extend(blank.warnings);
+
+    let (student, zip) = progress::run(
+        progress,
+        Step::Pack,
+        || pack(i, folder, stage, &inputs, &data),
+        |_| None,
+    )?;
+
+    Ok(Built {
+        student,
+        zip,
+        warnings,
+        questions: questions(bundle, &inputs.prompts),
+    })
+}
+
+/// Write the zips of `inputs`, with the `data` files, to `stage`, then move them into
+/// `folder`'s `dist/`; give the student zip and the autograder zip.
+///
+/// # Errors
+///
+/// `OSError` if a file cannot be written; any Python exception from deflating.
+fn pack<I: Interpreter>(
+    i: &I,
+    folder: &Path,
+    stage: &Path,
+    inputs: &BuildInputs,
+    data: &[(String, Vec<u8>)],
+) -> Result<(PathBuf, PathBuf), I::Error> {
+    let config = &inputs.bundle.config;
+    let setup = setup_script(&config.python);
 
     // Each data file goes into both zips, deflated once.
     let deflated = data
@@ -97,52 +228,6 @@ pub fn build<I: Interpreter>(i: &I, folder: &Path) -> Result<Built, I::Error> {
     // As pathlib shows it, so `mogs build .` names `dist`, not `./dist`.
     let dist = i.path(&folder.join(DIST))?;
     let zip_name = format!("{}-autograder-{}.zip", config.name, i.now(STAMP)?);
-    let stage = tempfile::Builder::new()
-        .prefix("mogs-build-")
-        .tempdir()
-        .map_err(|error| i.io(error))?;
-    let stage = stage.path();
-
-    // The check, in the environment of the solved copy's header. The solved copy sits with the
-    // data files, as on Gradescope.
-    let check = stage.join("check");
-    let student_path = check.join("student").join(&config.notebook);
-    let solved_path = check.join("solved").join(&config.notebook);
-    let bundle_path = check.join("bundle.json");
-    fs::create_dir(&check).map_err(|e| i.os(e, &check))?;
-    fs::write(&bundle_path, &inputs.bundle_json).map_err(|e| i.os(e, &bundle_path))?;
-
-    for (notebook, text) in [
-        (&student_path, &inputs.student),
-        (&solved_path, &inputs.checked),
-    ] {
-        let parent = notebook.parent().expect("the notebook is in a folder");
-        fs::create_dir(parent).map_err(|e| i.os(e, parent))?;
-        fs::write(notebook, text).map_err(|e| i.os(e, notebook))?;
-    }
-
-    for (rel, bytes) in &data {
-        for copy in ["solved", "student"] {
-            let path = check.join(copy).join(rel);
-            let parent = path.parent().expect("the file is in a folder");
-            fs::create_dir_all(parent).map_err(|e| i.os(e, parent))?;
-            fs::write(&path, bytes).map_err(|e| i.os(e, &path))?;
-        }
-    }
-
-    let python = notebook_python(i, &solved_path)?;
-    let mut warnings = inputs.warnings.clone();
-    let student_check = marimo_check(i, &student_path, "student notebook", python.command())?;
-    warnings.extend(student_check);
-    let solved_check = marimo_check(i, &solved_path, "solved notebook", python.command())?;
-    warnings.extend(solved_check);
-
-    // The solved copy, not the source: it is what the instructor's test upload sends.
-    check_solution(i, &solved_path, &bundle_path, bundle, python.command())?;
-
-    // The blank student copy, which should score nothing.
-    let blank = check_blank(i, &student_path, &bundle_path, bundle, python.command())?;
-    warnings.extend(blank);
 
     // Output, written in full before it replaces the old one.
     let out = stage.join(DIST);
@@ -204,12 +289,31 @@ pub fn build<I: Interpreter>(i: &I, folder: &Path) -> Result<Built, I::Error> {
         move_folder(&out.join(part), &target).map_err(|e| i.os(e, &target))?;
     }
 
-    Ok(Built {
-        student: dist.join("student").join(student_name),
-        zip: dist.join("autograder").join(zip_name),
-        warnings,
-        questions: questions(bundle, &inputs.prompts),
-    })
+    Ok((
+        dist.join("student").join(student_name),
+        dist.join("autograder").join(zip_name),
+    ))
+}
+
+/// What the notebook holds, as `3 questions, 9 tests`.
+fn contents(bundle: &Bundle) -> String {
+    let questions = bundle.config.questions.len();
+    let tests = test_count(bundle);
+
+    format!(
+        "{questions} {}, {tests} {}",
+        if questions == 1 {
+            "question"
+        } else {
+            "questions"
+        },
+        if tests == 1 { "test" } else { "tests" }
+    )
+}
+
+/// The number of tests in `bundle`, public and hidden.
+fn test_count(bundle: &Bundle) -> usize {
+    bundle.cells.iter().map(|cell| cell.tests.len()).sum()
 }
 
 /// Run `marimo check` on `notebook`, called `label` in messages, with `python`, a command that
@@ -287,6 +391,8 @@ fn run_selfcheck<I: Interpreter>(
 /// Run every test of `bundle`, written to `bundle_path`, on the solved copy `notebook` with
 /// `python`, a command that runs Python, for at most the bundle's `budget`.
 ///
+/// Returns the number of tests that ran, all passed.
+///
 /// # Errors
 ///
 /// `BuildError` if a test fails, the tests do not finish in time, or they cannot run.
@@ -296,7 +402,7 @@ fn check_solution<I: Interpreter>(
     bundle_path: &Path,
     bundle: &Bundle,
     python: Command,
-) -> Result<(), I::Error> {
+) -> Result<usize, I::Error> {
     let config = &bundle.config;
 
     let outcomes = match run_selfcheck(i, notebook, bundle_path, config.budget, python)? {
@@ -347,13 +453,13 @@ fn check_solution<I: Interpreter>(
         return Err(i.raise(Class::Build, message.into()));
     }
 
-    Ok(())
+    Ok(outcomes.len())
 }
 
 /// Run every test of `bundle` on the blank student copy `notebook` with `python`, for at most the
 /// bundle's `budget`, and score it as Gradescope would.
 ///
-/// Returns one warning for each question that already scores points. A test without an outcome
+/// Gives one warning for each question that already scores points. A test without an outcome
 /// counts as failed. A run that times out or cannot run gives one warning saying so.
 ///
 /// # Errors
@@ -365,24 +471,26 @@ fn check_blank<I: Interpreter>(
     bundle_path: &Path,
     bundle: &Bundle,
     python: Command,
-) -> Result<Vec<String>, I::Error> {
+) -> Result<Blank, I::Error> {
     let config = &bundle.config;
     let host = i.host();
 
     let outcomes = match run_selfcheck(i, notebook, bundle_path, config.budget, python)? {
         Ran::Outcomes(outcomes) => outcomes,
         Ran::TimedOut => {
-            return Ok(vec![format!(
+            let warning = format!(
                 "Could not check that the blank student notebook scores 0: its tests did not \
                  finish within the assignment's `budget` of {} s.",
                 host.g(config.budget)
-            )]);
+            );
+            return Ok(Blank::unchecked(warning));
         }
         Ran::Failed(stderr) => {
-            return Ok(vec![format!(
+            let warning = format!(
                 "Could not check that the blank student notebook scores 0: its tests could not \
                  run:\n{stderr}"
-            )]);
+            );
+            return Ok(Blank::unchecked(warning));
         }
     };
 
@@ -422,7 +530,30 @@ fn check_blank<I: Interpreter>(
         }
     }
 
-    Ok(warnings)
+    let passed = outcomes.iter().filter(|outcome| outcome.passed).count();
+
+    Ok(Blank {
+        warnings,
+        passed: Some((passed, test_count(bundle))),
+    })
+}
+
+/// What the tests on the blank student copy came to.
+struct Blank {
+    /// One for each question that scores points, or one saying the tests did not run.
+    warnings: Vec<String>,
+    /// How many tests passed, of how many, if the tests ran.
+    passed: Option<(usize, usize)>,
+}
+
+impl Blank {
+    /// The tests did not run, for the reason `warning` gives.
+    fn unchecked(warning: String) -> Self {
+        Self {
+            warnings: vec![warning],
+            passed: None,
+        }
+    }
 }
 
 /// The outcomes in the last line of `stdout`, which `mogs.selfcheck --bundle` prints.
@@ -577,10 +708,13 @@ mod tests {
 
     #[cfg(unix)]
     mod with_python {
+        use std::sync::Mutex;
         use std::time::Instant;
 
         use super::*;
+        use crate::BuildInputs;
         use crate::fake::{script, spawning};
+        use crate::progress::{Progress, Step};
 
         /// A fake Python in `folder` that runs the shell `body`.
         fn fake_python(folder: &Path, body: &str) -> Command {
@@ -610,6 +744,7 @@ mod tests {
                 &bundle(budget),
                 python,
             )
+            .map(drop)
         }
 
         /// Runs `check_blank` on the student copy in `tmp` with the shell `body` as Python.
@@ -625,6 +760,7 @@ mod tests {
                 python,
             )
             .unwrap()
+            .warnings
         }
 
         /// A shell body that prints outcomes for the two tests of question 1.
@@ -889,6 +1025,162 @@ mod tests {
                  assignment's `budget` of 0.3 s."
             );
             assert!(started.elapsed() < Duration::from_secs(5));
+        }
+
+        /// A `Progress` that records its calls.
+        #[derive(Default)]
+        struct Recording(Mutex<Vec<Call>>);
+
+        #[derive(Debug, PartialEq)]
+        enum Call {
+            Start(Step),
+            Finish(Step, Option<String>),
+            Fail(Step),
+            Hide,
+            Show,
+        }
+
+        impl Progress for Recording {
+            fn start(&self, step: Step) {
+                self.0.lock().unwrap().push(Call::Start(step));
+            }
+
+            fn finish(&self, step: Step, note: Option<String>) {
+                self.0.lock().unwrap().push(Call::Finish(step, note));
+            }
+
+            fn fail(&self, step: Step) {
+                self.0.lock().unwrap().push(Call::Fail(step));
+            }
+
+            fn suspend(&self, work: &mut dyn FnMut()) {
+                self.0.lock().unwrap().push(Call::Hide);
+                work();
+                self.0.lock().unwrap().push(Call::Show);
+            }
+        }
+
+        /// Build in `tmp` with a fake `uv` whose tests print `solved` on the solved copy and
+        /// `blank` on the student copy; give the result and the recorded calls.
+        fn recorded(tmp: &Path, solved: &str, blank: &str) -> (Result<Built, String>, Vec<Call>) {
+            let uv = tmp.join("uv");
+            let body = format!(
+                "case \"$1\" in sync) exit 0 ;; python) echo /env/bin/python; exit 0 ;; esac\n\
+                 case \"$*\" in *marimo*) exit 0 ;; */solved/*) echo '{solved}' ;; \
+                 *) echo '{blank}' ;; esac"
+            );
+            script(&uv, &body);
+            let bundle = bundle(60.0);
+            let inputs = BuildInputs {
+                bundle_json: "{}".into(),
+                bundle,
+                data: Default::default(),
+                student: String::new(),
+                solved: String::new(),
+                checked: String::new(),
+                tests: Vec::new(),
+                requirements: String::new(),
+                warnings: Vec::new(),
+                prompts: HashMap::new(),
+            };
+            let fake = Fake {
+                found: Some(uv),
+                inputs: Some(inputs),
+                ..Fake::default()
+            };
+            let progress = Recording::default();
+            let folder = tmp.join("hw");
+            fs::create_dir(&folder).unwrap();
+
+            let _spawning = spawning();
+            let built = build(&fake, &folder, &progress);
+
+            (built, progress.0.into_inner().unwrap())
+        }
+
+        #[test]
+        fn build_reports_each_step_in_order() {
+            let tmp = tempfile::tempdir().unwrap();
+            let solved = format!(
+                "{{\"outcomes\": [{}, {}]}}",
+                outcome("test_q1_a", true, ""),
+                outcome("test_q1_b", true, ""),
+            );
+            let blank = format!(
+                "{{\"outcomes\": [{}, {}]}}",
+                outcome("test_q1_a", true, ""),
+                outcome("test_q1_b", false, "no"),
+            );
+
+            let (built, calls) = recorded(tmp.path(), &solved, &blank);
+
+            built.unwrap();
+            assert_eq!(
+                calls,
+                [
+                    Call::Start(Step::Read),
+                    Call::Hide,
+                    Call::Show,
+                    Call::Finish(Step::Read, Some("2 questions, 2 tests".into())),
+                    Call::Start(Step::Resolve),
+                    Call::Finish(Step::Resolve, None),
+                    Call::Start(Step::Check),
+                    Call::Finish(Step::Check, None),
+                    Call::Start(Step::TestSolved),
+                    Call::Finish(Step::TestSolved, Some("2 of 2 passed".into())),
+                    Call::Start(Step::TestBlank),
+                    Call::Finish(Step::TestBlank, Some("1 of 2 passed".into())),
+                    Call::Start(Step::Pack),
+                    Call::Finish(Step::Pack, None),
+                ]
+            );
+        }
+
+        #[test]
+        fn solved_test_without_a_result_fails_its_step() {
+            let tmp = tempfile::tempdir().unwrap();
+            let solved = format!("{{\"outcomes\": [{}]}}", outcome("test_q1_a", true, ""));
+
+            let (built, calls) = recorded(tmp.path(), &solved, &solved);
+
+            built.unwrap_err();
+            assert_eq!(calls.last(), Some(&Call::Fail(Step::TestSolved)));
+        }
+
+        #[test]
+        fn failing_solved_test_fails_its_step_and_stops() {
+            let tmp = tempfile::tempdir().unwrap();
+            let solved = format!(
+                "{{\"outcomes\": [{}, {}]}}",
+                outcome("test_q1_a", true, ""),
+                outcome("test_q1_b", false, "no"),
+            );
+
+            let (built, calls) = recorded(tmp.path(), &solved, &solved);
+
+            built.unwrap_err();
+            assert_eq!(calls.last(), Some(&Call::Fail(Step::TestSolved)));
+            assert_eq!(calls[calls.len() - 2], Call::Start(Step::TestSolved));
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| matches!(call, Call::Start(Step::TestBlank | Step::Pack)))
+            );
+        }
+
+        #[test]
+        fn blank_run_that_cannot_run_finishes_without_a_note() {
+            let tmp = tempfile::tempdir().unwrap();
+            let solved = format!(
+                "{{\"outcomes\": [{}, {}]}}",
+                outcome("test_q1_a", true, ""),
+                outcome("test_q1_b", true, ""),
+            );
+
+            let (built, calls) = recorded(tmp.path(), &solved, "not json");
+
+            assert_eq!(built.unwrap().warnings.len(), 1);
+            assert!(calls.contains(&Call::Finish(Step::TestBlank, None)));
         }
 
         #[test]

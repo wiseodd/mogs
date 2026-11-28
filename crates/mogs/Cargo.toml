@@ -16,6 +16,7 @@ test = false
 doctest = false
 
 [dependencies]
+indicatif = { version = "0.18.6", default-features = false, features = ["unicode-width"] }
 mogs-build = { path = "../mogs-build" }
 mogs-cli = { path = "../mogs-cli" }
 mogs-grader = { path = "../mogs-grader" }

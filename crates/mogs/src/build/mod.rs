@@ -1,22 +1,26 @@
 //! `mogs build`, and `mogs autograde`, which needs Linux or macOS.
 //!
 //! Only glue: `build` runs `mogs-build` with the GIL released, with the notebook's analysis in
-//! Python, and prints v0.7's text. Its errors are Python exceptions; a
-//! `UsageError` or an `OSError` fails the command with exit code 1. A panic reaches the PyO3
-//! boundary, which raises it as `PanicException`: the command fails with a traceback, as for
-//! a bug. `autograde` catches its own (see `crate::grader::autograde`). On other platforms,
-//! `platform` refuses it.
+//! Python, and prints its report. On a terminal, `progress` shows its steps on stderr. Its
+//! errors are Python exceptions; a `UsageError` or an `OSError` fails the command with exit
+//! code 1. A panic reaches the PyO3 boundary, which raises it as `PanicException`: the command
+//! fails with a traceback, as for a bug. `autograde` catches its own (see
+//! `crate::grader::autograde`). On other platforms, `platform` refuses it.
 
 mod interpreter;
+mod progress;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use mogs_build::progress::{Progress, Silent};
+use mogs_cli::style::Caps;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 
 pub(crate) use self::platform::autograde;
-use crate::cli::{failed, print};
+use self::progress::Live;
+use crate::cli::{caps_for, failed, print};
 use crate::host::PyHost;
 use crate::python::pathlib;
 
@@ -26,7 +30,9 @@ use crate::python::pathlib;
 pub(crate) fn build(py: Python<'_>, folder: &Path) -> PyResult<i64> {
     let folder: PathBuf = pathlib(py, folder)?.extract()?;
 
-    match built(py, &folder) {
+    let caps = caps_for(py, false)?;
+
+    match built(py, &folder, caps) {
         Ok(report) => {
             print(py, report.into_pyobject(py)?, false, "\n")?;
             Ok(0)
@@ -41,16 +47,57 @@ pub(crate) fn build(py: Python<'_>, folder: &Path) -> PyResult<i64> {
     }
 }
 
-/// The report of a build of `folder`, with the GIL released. An error the host kept comes
-/// first.
-fn built(py: Python<'_>, folder: &Path) -> PyResult<OsString> {
+/// The report of a build of `folder` for a stdout that can show `caps`, with the GIL released.
+/// An error the host kept comes first.
+fn built(py: Python<'_>, folder: &Path, caps: Caps) -> PyResult<OsString> {
     let host = PyHost::default();
+    let live = live(py, folder)?;
+    let progress: &dyn Progress = match &live {
+        Some(live) => live,
+        None => &Silent,
+    };
+
     let result = py.detach(|| {
-        let built = mogs_build::build::build(&host, folder)?;
-        mogs_build::report::report(&host, &built)
+        let built = mogs_build::build::build(&host, folder, progress)?;
+        let report = mogs_build::report::report(&host, &built, caps)?;
+
+        if let Some(live) = &live {
+            live.finished();
+        }
+
+        Ok(report)
     });
 
+    // The spinner is gone before anything else prints.
+    drop(live);
+
     host.finish(result, |error| error)
+}
+
+/// The live progress of a build of `folder`, when stderr is a terminal: with a spinner when
+/// it can show one, as plain status lines otherwise.
+///
+/// It names the notebook that `mogs._analysis.find_notebook` finds, and starts after Python's
+/// `sys.stdout` and `sys.stderr` are flushed.
+fn live(py: Python<'_>, folder: &Path) -> PyResult<Option<Live>> {
+    let caps = caps_for(py, true)?;
+    let stderr = py.import("sys")?.getattr("stderr")?;
+    let terminal = !stderr.is_none() && stderr.call_method0("isatty")?.extract::<bool>()?;
+
+    if !caps.spinner && !terminal {
+        return Ok(None);
+    }
+
+    let found = py
+        .import("mogs._analysis")?
+        .call_method1("find_notebook", (folder,))?;
+    let notebook = found.str()?.to_string_lossy().into_owned();
+
+    let sys = py.import("sys")?;
+    sys.getattr("stdout")?.call_method0("flush")?;
+    sys.getattr("stderr")?.call_method0("flush")?;
+
+    Ok(Some(Live::new(notebook, caps)))
 }
 
 #[cfg(unix)]

@@ -8,6 +8,7 @@
 mod command;
 pub mod diagnostic;
 pub mod scaffold;
+pub mod style;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};

@@ -156,6 +156,7 @@ mod tests {
             Fake {
                 found: Some(uv),
                 tool: vec!["--editable".into(), "/src/mogs".into()],
+                ..Fake::default()
             }
         }
 
