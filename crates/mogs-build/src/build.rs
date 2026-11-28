@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use mogs_schema::{Bundle, Outcome};
+use mogs_schema::{Bundle, FailureReason, Outcome};
 
 use crate::environment::notebook_python;
 use crate::templates::{RUN_AUTOGRADER, setup_script};
@@ -236,6 +236,45 @@ fn marimo_check<I: Interpreter>(
     })
 }
 
+/// What running `mogs.selfcheck --bundle` on a notebook came to.
+enum Ran {
+    /// The run finished and printed these outcomes.
+    Outcomes(Vec<Outcome>),
+    /// The run did not finish within the budget.
+    TimedOut,
+    /// The run finished without outcomes; holds its decoded stderr.
+    Failed(String),
+}
+
+/// Run `mogs.selfcheck --bundle` on `notebook` with `python`, a command that runs Python, for at
+/// most `budget` seconds. An infinite `budget` sets no limit.
+///
+/// # Errors
+///
+/// `BuildError` if the process cannot run or its stderr cannot be decoded.
+fn run_selfcheck<I: Interpreter>(
+    i: &I,
+    notebook: &Path,
+    bundle_path: &Path,
+    budget: f64,
+    mut python: Command,
+) -> Result<Ran, I::Error> {
+    python
+        .args(["-m", "mogs.selfcheck", "--bundle"])
+        .arg(bundle_path)
+        .arg(notebook);
+    let limit = Duration::try_from_secs_f64(budget).ok();
+
+    let Some(output) = process::run_within(i, &mut python, limit)? else {
+        return Ok(Ran::TimedOut);
+    };
+
+    match outcomes(&output.stdout).filter(|_| output.status.success()) {
+        Some(outcomes) => Ok(Ran::Outcomes(outcomes)),
+        None => Ok(Ran::Failed(i.decoded(&[&output.stderr])?)),
+    }
+}
+
 /// Run every test of `bundle`, written to `bundle_path`, on the solved copy `notebook` with
 /// `python`, a command that runs Python, for at most the bundle's `budget`.
 ///
@@ -247,36 +286,48 @@ fn check_solution<I: Interpreter>(
     notebook: &Path,
     bundle_path: &Path,
     bundle: &Bundle,
-    mut python: Command,
+    python: Command,
 ) -> Result<(), I::Error> {
     let config = &bundle.config;
-    python
-        .args(["-m", "mogs.selfcheck", "--bundle"])
-        .arg(bundle_path)
-        .arg(notebook);
-    // An infinite `budget` sets no limit.
-    let limit = Duration::try_from_secs_f64(config.budget).ok();
 
-    let Some(output) = process::run_within(i, &mut python, limit)? else {
-        let message = format!(
-            "The tests of the solved copy of {} did not finish within the assignment's `budget` \
-             of {} s.",
-            config.notebook,
-            i.host().g(config.budget)
-        );
-        return Err(i.raise(Class::Build, message.into()));
+    let outcomes = match run_selfcheck(i, notebook, bundle_path, config.budget, python)? {
+        Ran::Outcomes(outcomes) => outcomes,
+        Ran::TimedOut => {
+            let message = format!(
+                "The tests of the solved copy of {} did not finish within the assignment's \
+                 `budget` of {} s.",
+                config.notebook,
+                i.host().g(config.budget)
+            );
+            return Err(i.raise(Class::Build, message.into()));
+        }
+        Ran::Failed(stderr) => {
+            let lead = format!(
+                "The tests of the solved copy of {} could not run:\n",
+                config.notebook
+            );
+            return Err(i.raise(Class::Build, text(&[lead.as_ref(), stderr.as_ref()])));
+        }
     };
 
-    let Some(outcomes) = outcomes(&output.stdout).filter(|_| output.status.success()) else {
-        let stderr = i.decoded(&[&output.stderr])?;
-        let lead = format!(
-            "The tests of the solved copy of {} could not run:\n",
-            config.notebook
-        );
-        return Err(i.raise(Class::Build, text(&[lead.as_ref(), stderr.as_ref()])));
-    };
-
-    let failed: Vec<&Outcome> = outcomes.iter().filter(|outcome| !outcome.passed).collect();
+    let missing: Vec<Outcome> = bundle
+        .cells
+        .iter()
+        .flat_map(|cell| cell.tests.iter())
+        .filter(|name| !outcomes.iter().any(|outcome| &outcome.name == *name))
+        .map(|name| Outcome {
+            name: name.clone(),
+            passed: false,
+            message: "no result".to_string(),
+            reason: Some(FailureReason::Error),
+            seconds: 0.0,
+        })
+        .collect();
+    let failed: Vec<&Outcome> = outcomes
+        .iter()
+        .filter(|outcome| !outcome.passed)
+        .chain(&missing)
+        .collect();
 
     if !failed.is_empty() {
         let message = format!(
@@ -596,6 +647,23 @@ mod tests {
                 error,
                 "Build: The solved copy of hw.py does not get full marks. Failing tests:\n\
                  - test_q1_b: assert 1 == 2"
+            );
+        }
+
+        #[test]
+        fn missing_test_result_fails_the_build_naming_the_test() {
+            let tmp = tempfile::tempdir().unwrap();
+            let body = format!(
+                "echo '{{\"outcomes\": [{}]}}'",
+                outcome("test_q1_a", true, "")
+            );
+
+            let error = checked(tmp.path(), &body, 60.0).unwrap_err();
+
+            assert_eq!(
+                error,
+                "Build: The solved copy of hw.py does not get full marks. Failing tests:\n\
+                 - test_q1_b: no result"
             );
         }
 
