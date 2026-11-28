@@ -2,6 +2,7 @@
 
 import dataclasses
 import io
+import re
 import sys
 from pathlib import Path
 
@@ -480,6 +481,22 @@ def test_cli_colors_only_a_terminal_without_no_color(tmp_path, monkeypatch):
     assert colored.startswith("\x1b[") and "Build failed\x1b[0m\n\x1b[" in colored
     assert "\x1b[" not in plain
     assert plain.startswith("error: Build failed\nerror: `points` must be")
+
+
+def test_build_prints_plain_step_lines_on_a_dumb_terminal(tmp_path, monkeypatch, capfd):
+    src = notebook('mogs.grade("q1", points="10")')
+    (tmp_path / "hw").mkdir()
+    (tmp_path / "hw" / "hw.py").write_text(src, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(sys, "stderr", Terminal())
+
+    assert main(["build", "hw"]) == 1
+    err = capfd.readouterr().err
+
+    notebook_path = re.escape(str(Path("hw") / "hw.py"))
+    assert re.fullmatch(rf"     Reading {notebook_path}  \d+\.\ds\n", err), err
 
 
 def test_span_of_line_skips_indent_and_trailing_blanks():
