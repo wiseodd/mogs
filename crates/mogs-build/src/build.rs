@@ -13,7 +13,9 @@
 //! Before it writes anything, it runs `marimo check` on both copies and every test of the
 //! bundle, public and hidden, on the solved copy, as `otter assign` runs the solution's tests.
 //! Both run in the solved copy's environment (`environment`), as plain processes; the tests
-//! get the assignment's `budget` in all. Every test must pass.
+//! get the assignment's `budget` in all. Every test must pass. The same tests then run on the
+//! blank student copy, with its data files: a question that scores points there becomes a
+//! warning, and the build still succeeds.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -120,10 +122,12 @@ pub fn build<I: Interpreter>(i: &I, folder: &Path) -> Result<Built, I::Error> {
     }
 
     for (rel, bytes) in &data {
-        let path = check.join("solved").join(rel);
-        let parent = path.parent().expect("the file is in a folder");
-        fs::create_dir_all(parent).map_err(|e| i.os(e, parent))?;
-        fs::write(&path, bytes).map_err(|e| i.os(e, &path))?;
+        for copy in ["solved", "student"] {
+            let path = check.join(copy).join(rel);
+            let parent = path.parent().expect("the file is in a folder");
+            fs::create_dir_all(parent).map_err(|e| i.os(e, parent))?;
+            fs::write(&path, bytes).map_err(|e| i.os(e, &path))?;
+        }
     }
 
     let python = notebook_python(i, &solved_path)?;
@@ -135,6 +139,10 @@ pub fn build<I: Interpreter>(i: &I, folder: &Path) -> Result<Built, I::Error> {
 
     // The solved copy, not the source: it is what the instructor's test upload sends.
     check_solution(i, &solved_path, &bundle_path, bundle, python.command())?;
+
+    // The blank student copy, which should score nothing.
+    let blank = check_blank(i, &student_path, &bundle_path, bundle, python.command())?;
+    warnings.extend(blank);
 
     // Output, written in full before it replaces the old one.
     let out = stage.join(DIST);
@@ -242,7 +250,7 @@ enum Ran {
     Outcomes(Vec<Outcome>),
     /// The run did not finish within the budget.
     TimedOut,
-    /// The run finished without outcomes; holds its decoded stderr.
+    /// The run exited non-zero or printed no parseable outcomes; holds its decoded stderr.
     Failed(String),
 }
 
@@ -251,7 +259,8 @@ enum Ran {
 ///
 /// # Errors
 ///
-/// `BuildError` if the process cannot run or its stderr cannot be decoded.
+/// `I::Error` if the process cannot be spawned, is interrupted, or its stderr cannot be decoded.
+/// A timeout or a failed run is a `Ran` value, not an error.
 fn run_selfcheck<I: Interpreter>(
     i: &I,
     notebook: &Path,
@@ -341,6 +350,81 @@ fn check_solution<I: Interpreter>(
     Ok(())
 }
 
+/// Run every test of `bundle` on the blank student copy `notebook` with `python`, for at most the
+/// bundle's `budget`, and score it as Gradescope would.
+///
+/// Returns one warning for each question that already scores points. A test without an outcome
+/// counts as failed. A run that times out or cannot run gives one warning saying so.
+///
+/// # Errors
+///
+/// `I::Error` if the process cannot be spawned, is interrupted, or its stderr cannot be decoded.
+fn check_blank<I: Interpreter>(
+    i: &I,
+    notebook: &Path,
+    bundle_path: &Path,
+    bundle: &Bundle,
+    python: Command,
+) -> Result<Vec<String>, I::Error> {
+    let config = &bundle.config;
+    let host = i.host();
+
+    let outcomes = match run_selfcheck(i, notebook, bundle_path, config.budget, python)? {
+        Ran::Outcomes(outcomes) => outcomes,
+        Ran::TimedOut => {
+            return Ok(vec![format!(
+                "Could not check that the blank student notebook scores 0: its tests did not \
+                 finish within the assignment's `budget` of {} s.",
+                host.g(config.budget)
+            )]);
+        }
+        Ran::Failed(stderr) => {
+            return Ok(vec![format!(
+                "Could not check that the blank student notebook scores 0: its tests could not \
+                 run:\n{stderr}"
+            )]);
+        }
+    };
+
+    let mut warnings = Vec::new();
+
+    for question in config.questions.iter().filter(|q| !q.manual) {
+        let tests: Vec<&str> = bundle
+            .cells
+            .iter()
+            .filter(|cell| cell.qid == question.id)
+            .flat_map(|cell| cell.tests.iter().map(String::as_str))
+            .collect();
+        let passing: Vec<&str> = tests
+            .iter()
+            .copied()
+            .filter(|name| outcomes.iter().any(|o| o.passed && o.name == *name))
+            .collect();
+
+        if passing.is_empty() {
+            continue;
+        }
+
+        let score = host.round(
+            question.points * passing.len() as f64 / tests.len() as f64,
+            4,
+        );
+
+        if score > 0.0 {
+            warnings.push(format!(
+                "{} gets {} / {} with the blank student notebook: {} {}.",
+                question.title,
+                host.g(score),
+                host.g(question.points),
+                passing.join(", "),
+                if passing.len() == 1 { "passes" } else { "pass" }
+            ));
+        }
+    }
+
+    Ok(warnings)
+}
+
 /// The outcomes in the last line of `stdout`, which `mogs.selfcheck --bundle` prints.
 fn outcomes(stdout: &[u8]) -> Option<Vec<Outcome>> {
     let text = std::str::from_utf8(stdout).ok()?;
@@ -417,7 +501,7 @@ mod tests {
             r#"{{"schema": 1, "config": {{"name": "A", "notebook": "hw.py", "files": [],
                 "timeout": 1, "budget": {budget}, "memory_mb": 1, "python": "3.13",
                 "questions": [
-                    {{"id": "q1", "title": "One", "points": 4, "manual": false}},
+                    {{"id": "q1", "title": "One", "points": 10, "manual": false}},
                     {{"id": "q2", "title": "Two", "points": 5, "manual": true}}]}},
                 "setup_code": "", "helpers": [], "cells": [
                     {{"qid": "q1", "label": "q1-tests", "hidden": false, "source": "",
@@ -450,7 +534,7 @@ mod tests {
         assert_eq!(
             counted,
             [
-                ("q1", 4.0, 1, 1, false, vec![]),
+                ("q1", 10.0, 1, 1, false, vec![]),
                 ("q2", 5.0, 0, 0, true, vec!["## Two".to_string()]),
             ]
         );
@@ -526,6 +610,131 @@ mod tests {
                 &bundle(budget),
                 python,
             )
+        }
+
+        /// Runs `check_blank` on the student copy in `tmp` with the shell `body` as Python.
+        fn blank(tmp: &Path, body: &str, budget: f64) -> Vec<String> {
+            let python = fake_python(tmp, body);
+            let _spawning = spawning();
+
+            check_blank(
+                &Fake::default(),
+                &tmp.join("hw.py"),
+                &tmp.join("bundle.json"),
+                &bundle(budget),
+                python,
+            )
+            .unwrap()
+        }
+
+        /// A shell body that prints outcomes for the two tests of question 1.
+        fn blank_body(a: bool, b: bool) -> String {
+            format!(
+                "echo '{{\"outcomes\": [{}, {}]}}'",
+                outcome("test_q1_a", a, "no"),
+                outcome("test_q1_b", b, "no"),
+            )
+        }
+
+        #[test]
+        fn blank_passing_test_is_a_warning() {
+            let tmp = tempfile::tempdir().unwrap();
+
+            let warnings = blank(tmp.path(), &blank_body(true, false), 60.0);
+
+            assert_eq!(
+                warnings,
+                ["One gets 5 / 10 with the blank student notebook: test_q1_a passes."]
+            );
+        }
+
+        #[test]
+        fn blank_failing_everything_gives_no_warning() {
+            let tmp = tempfile::tempdir().unwrap();
+
+            assert!(blank(tmp.path(), &blank_body(false, false), 60.0).is_empty());
+        }
+
+        #[test]
+        fn blank_missing_outcomes_count_as_failed() {
+            let tmp = tempfile::tempdir().unwrap();
+            let body = format!(
+                "echo '{{\"outcomes\": [{}]}}'",
+                outcome("test_q1_a", true, "")
+            );
+
+            let warnings = blank(tmp.path(), &body, 60.0);
+
+            assert_eq!(
+                warnings,
+                ["One gets 5 / 10 with the blank student notebook: test_q1_a passes."]
+            );
+        }
+
+        #[test]
+        fn blank_two_passing_tests_are_named() {
+            let tmp = tempfile::tempdir().unwrap();
+
+            let warnings = blank(tmp.path(), &blank_body(true, true), 60.0);
+
+            assert_eq!(
+                warnings,
+                ["One gets 10 / 10 with the blank student notebook: test_q1_a, test_q1_b pass."]
+            );
+        }
+
+        #[test]
+        fn blank_that_cannot_run_is_a_warning() {
+            let tmp = tempfile::tempdir().unwrap();
+
+            let warnings = blank(tmp.path(), "echo boom >&2\nexit 1", 60.0);
+
+            assert_eq!(
+                warnings,
+                [
+                    "Could not check that the blank student notebook scores 0: its tests could not \
+                  run:\nboom"
+                ]
+            );
+        }
+
+        #[test]
+        fn blank_hanging_hits_the_budget_as_a_warning() {
+            let tmp = tempfile::tempdir().unwrap();
+            let started = Instant::now();
+
+            let warnings = blank(tmp.path(), "exec sleep 30", 0.3);
+
+            assert_eq!(
+                warnings,
+                [
+                    "Could not check that the blank student notebook scores 0: its tests did not \
+                  finish within the assignment's `budget` of 0.3 s."
+                ]
+            );
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+
+        #[test]
+        fn blank_check_runs_the_student_copy() {
+            let tmp = tempfile::tempdir().unwrap();
+            let args = tmp.path().join("args");
+            let body = format!(
+                "echo \"$*\" > '{}'\n{}",
+                args.display(),
+                blank_body(false, false)
+            );
+
+            blank(tmp.path(), &body, 60.0);
+
+            assert_eq!(
+                fs::read_to_string(&args).unwrap(),
+                format!(
+                    "-m mogs.selfcheck --bundle {} {}\n",
+                    tmp.path().join("bundle.json").display(),
+                    tmp.path().join("hw.py").display()
+                )
+            );
         }
 
         #[test]
