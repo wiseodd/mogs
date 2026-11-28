@@ -58,13 +58,26 @@ mod platform {
     use std::path::PathBuf;
 
     use pyo3::prelude::*;
-    use pyo3::types::PyDict;
+    use pyo3::types::{PyDict, PyString};
+
+    use crate::cli::fail;
+    use crate::python::pathlib;
 
     /// Grade the submission and write `results.json`, whatever happens, with logs on stderr.
     ///
     /// Exit code 0, since Gradescope treats any other as a crash and shows no results.
+    /// A missing `source` folder fails with exit code 1 and one plain error: Gradescope
+    /// always has it, so this only happens off Gradescope.
     pub(crate) fn autograde(py: Python<'_>, paths: [PathBuf; 4]) -> PyResult<i64> {
         let [source, submission, results, workdir] = paths;
+
+        if !source.is_dir() {
+            let shown = pathlib(py, &source)?.str()?;
+            let message = format!("mogs autograde runs only on Gradescope: {shown} not found.");
+
+            return fail(py, "Grading", PyString::new(py, &message));
+        }
+
         let logging = py.import("logging")?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("level", logging.getattr("INFO")?)?;
