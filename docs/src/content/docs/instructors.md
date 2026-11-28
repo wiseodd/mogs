@@ -264,6 +264,9 @@ examples/demo/
   - Upload `<name>-autograder-<timestamp>.zip` to Gradescope as the autograder.
   - The directory also contains the solved notebook, i.e., the student notebook with the solutions, together with its public tests, the data files and `requirements.txt`.
 
+The build runs every test on the solved notebook, and it fails if one does not pass.
+It also runs every test on the blank student notebook and warns about any question that already scores points.
+
 ## Requirements
 
 List the packages in `requirements.txt` next to the notebook, in standard Python pip format.

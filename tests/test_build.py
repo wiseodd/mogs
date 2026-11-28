@@ -33,6 +33,68 @@ Not in the autograder total:
     ## Question 3: Empty lists
 """
 
+BLANK_SCORES = """\
+# /// script
+# requires-python = ">=3.13"
+# dependencies = [
+#     "marimo",
+#     "mogs",
+# ]
+# ///
+
+import marimo
+
+app = marimo.App()
+
+with app.setup:
+    import marimo as mo
+
+    import mogs
+
+    DATA = mo.notebook_dir() / "data" / "numbers.txt"
+
+
+@app.cell
+def _():
+    mogs.assignment(files=["data/numbers.txt"])
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r\"\"\"
+    ## Question 1: Reading
+
+    Write `first()`.
+    \"\"\")
+    return
+
+
+@app.function
+def first():
+    # BEGIN SOLUTION
+    return 1
+    # END SOLUTION
+
+
+@app.cell
+def _():
+    def test_q1_file_exists():
+        assert DATA.exists()
+
+    return
+
+
+@app.cell
+def _():
+    mogs.grade("q1", points=3, title="Reading")
+    return
+
+
+if __name__ == "__main__":
+    app.run()
+"""
+
 
 def demo_copy(target: Path) -> Path:
     shutil.copytree(DEMO, target, ignore=shutil.ignore_patterns("dist", "__marimo__"))
@@ -299,6 +361,23 @@ def test_return_solution_line_passes_and_blanks_the_student_copy(tmp_path):
 
     assert result.code == 0, result.err
     assert "def mean(xs):\n    return ...\n" in student
+
+
+@pytest.mark.network
+def test_blank_student_notebook_that_scores_warns(tmp_path):
+    folder = tmp_path / "blank"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "numbers.txt").write_text("1\n", encoding="utf-8")
+    shutil.copy(DEMO / "requirements.txt", folder / "requirements.txt")
+    (folder / "hw.py").write_text(BLANK_SCORES, encoding="utf-8")
+
+    result = build(folder)
+
+    assert result.code == 0, result.err
+    assert (
+        "Reading gets 3 / 3 with the blank student notebook: test_q1_file_exists passes."
+        in result.out + result.err
+    )
 
 
 # Failures through the CLI
