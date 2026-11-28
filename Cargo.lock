@@ -1512,6 +1512,7 @@ version = "1.0.0"
 dependencies = [
  "crc32fast",
  "indexmap",
+ "mogs-cli",
  "mogs-grader",
  "mogs-schema",
  "rustix",

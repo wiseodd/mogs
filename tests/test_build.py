@@ -26,11 +26,12 @@ SUMMARY = """\
 Question        Public  Hidden  Points
 Average              2       2       4
 Reading scores       2       2       6
+--------------------------------------
 Total                               10
 
-Not in the autograder total:
-- q3 Empty lists: 5 pts, graded by hand
-    ## Question 3: Empty lists
+Graded by hand, not in the total
+  q3 Empty lists  5 points
+      ## Question 3: Empty lists
 """
 
 BLANK_SCORES = """\
@@ -163,10 +164,9 @@ def test_artifact_paths(demo):
     assert result.student.is_file()
     assert result.solved.is_file()
     assert ZIP_RE.fullmatch(result.zip.name), result.zip.name
-    assert result.out.splitlines()[:4] == [
-        "All done!",
-        f"Upload to Gradescope  : {result.zip}",
-        f"Distribute to students: {folder / 'dist' / 'student' / 'hw.zip'}",
+    assert result.out.splitlines()[:3] == [
+        f"Upload to Gradescope    {result.zip}",
+        f"Distribute to students  {folder / 'dist' / 'student' / 'hw.zip'}",
         "",
     ]
     assert result.err == ""
@@ -181,9 +181,9 @@ def test_report_paths_are_relative_to_the_working_directory(monkeypatch, tmp_pat
 
     assert result.code == 0, result.err
     archive = result.zip
-    assert result.out.splitlines()[1:3] == [
-        f"Upload to Gradescope  : demo/dist/autograder/{archive.name}",
-        "Distribute to students: demo/dist/student/hw.zip",
+    assert result.out.splitlines()[0:2] == [
+        f"Upload to Gradescope    demo/dist/autograder/{archive.name}",
+        "Distribute to students  demo/dist/student/hw.zip",
     ]
 
 
@@ -305,7 +305,7 @@ def test_public_tests_sit_next_to_both_copies(demo):
 def test_summary_lists_the_questions_with_their_tests_and_points(demo):
     _, result = demo
 
-    assert result.out.split("\n", 4)[4] == SUMMARY
+    assert result.out.split("\n", 3)[3] == SUMMARY
 
 
 @pytest.mark.network
@@ -799,10 +799,11 @@ def test_zero_point_manual_question_builds_without_warnings(tmp_path):
     result = build(folder)
 
     assert result.code == 0, result.err
-    assert "Warnings:" not in result.out
+    assert "warning:" not in result.out
     assert result.out.endswith(
-        "Not in the autograder total:\n- q3 Empty lists: collected in the PDF, not graded\n"
-        "    ## Question 3: Empty lists\n"
+        "Graded by hand, not in the total\n"
+        "  q3 Empty lists  0 points, collected in the PDF\n"
+        "      ## Question 3: Empty lists\n"
     )
 
 

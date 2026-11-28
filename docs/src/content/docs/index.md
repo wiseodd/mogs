@@ -85,9 +85,8 @@ mogs build examples/demo
 The command prints what to do with the result:
 
 ```text
-All done!
-Upload to Gradescope  : examples/demo/dist/autograder/hw-autograder-2026_09_30T12_30_41_890583.zip
-Distribute to students: examples/demo/dist/student/hw.zip
+Upload to Gradescope    examples/demo/dist/autograder/hw-autograder-2026_09_30T12_30_41_890583.zip
+Distribute to students  examples/demo/dist/student/hw.zip
 ```
 
 Upload the autograder zip to Gradescope.

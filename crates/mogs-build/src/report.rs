@@ -5,21 +5,25 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use indexmap::{IndexMap, IndexSet};
+use mogs_cli::style::{Caps, HEADING, HINT, PATH, WARNING, paint, wrap};
 use mogs_schema::{Bundle, FailureReason, Outcome};
 
 use crate::build::Built;
 use crate::{Interpreter, text};
 
-/// The files to upload and distribute, then the questions with their tests and points, and
-/// the warnings.
+/// The files to upload and distribute, then the questions with their tests and points, the
+/// questions graded by hand, and the warnings.
 ///
 /// Each written question is listed with the first line of each of its prompt cells, so the
-/// instructor can check which text goes into the PDF.
+/// instructor can check which text goes into the PDF. The text is styled with ANSI escapes
+/// when the stream takes color, and the rule under the table is a line only when it also takes
+/// Unicode; otherwise it is plain ASCII.
 ///
 /// # Errors
 ///
 /// Any Python exception.
-pub fn report<I: Interpreter>(i: &I, built: &Built) -> Result<OsString, I::Error> {
+pub fn report<I: Interpreter>(i: &I, built: &Built, caps: Caps) -> Result<OsString, I::Error> {
+    let color = caps.color;
     let mut rows = vec![["Question", "Public", "Hidden", "Points"].map(String::from)];
     let mut manual = Vec::new();
     let mut graded = Vec::new();
@@ -27,12 +31,17 @@ pub fn report<I: Interpreter>(i: &I, built: &Built) -> Result<OsString, I::Error
     for question in &built.questions {
         if question.manual {
             let how = if question.points == 0.0 {
-                "collected in the PDF, not graded".into()
+                "0 points, collected in the PDF".into()
             } else {
-                format!("{}, graded by hand", points(i, question.points))
+                points(i, question.points)
             };
-            manual.push(format!("- {} {}: {how}", question.id, question.title));
-            manual.extend(question.prompts.iter().map(|line| format!("    {line}")));
+            manual.push(format!("  {} {}  {how}", question.id, question.title));
+            manual.extend(
+                question
+                    .prompts
+                    .iter()
+                    .map(|line| paint(HINT, &format!("      {line}"), color)),
+            );
             continue;
         }
 
@@ -48,31 +57,58 @@ pub fn report<I: Interpreter>(i: &I, built: &Built) -> Result<OsString, I::Error
     let total = i.host().g(i.sum(&graded)?);
     rows.push(["Total".into(), String::new(), String::new(), total]);
     let width = width(rows.iter().map(|row| &row[0]));
-    let mut lines: Vec<String> = rows
+    let mut table: Vec<String> = rows
         .iter()
         .map(|[name, public, hidden, points]| {
             format!("{name:<width$}  {public:>6}  {hidden:>6}  {points:>6}")
         })
         .collect();
+    let line = if color && caps.unicode {
+        "\u{2500}"
+    } else {
+        "-"
+    };
+    let rule = line.repeat(table[0].chars().count());
+
+    let total = table.pop().expect("the total row");
+    table[0] = paint(HEADING, &table[0], color);
+    table.push(paint(HINT, &rule, color));
+    table.push(paint(HEADING, &total, color));
+    let mut lines = table;
 
     if !manual.is_empty() {
-        lines.extend(["".into(), "Not in the autograder total:".into()]);
+        lines.extend([
+            String::new(),
+            paint(HEADING, "Graded by hand, not in the total", color),
+        ]);
         lines.extend(manual);
     }
 
     if !built.warnings.is_empty() {
-        lines.extend(["".into(), "Warnings:".into()]);
-        lines.extend(built.warnings.iter().map(|warning| format!("- {warning}")));
+        lines.push(String::new());
+
+        for warning in &built.warnings {
+            let (first, rest) = warning.split_once('\n').unwrap_or((warning, ""));
+            lines.push(format!("{}: {first}", paint(WARNING, "warning", color)));
+            lines.extend(rest.lines().map(|line| format!("         {line}")));
+        }
     }
 
     Ok(text(&[
-        "All done!\nUpload to Gradescope  : ".as_ref(),
-        shown(i, &built.zip)?.as_os_str(),
-        "\nDistribute to students: ".as_ref(),
-        shown(i, &built.student)?.as_os_str(),
+        "Upload to Gradescope    ".as_ref(),
+        paint_path(shown(i, &built.zip)?, color).as_os_str(),
+        "\nDistribute to students  ".as_ref(),
+        paint_path(shown(i, &built.student)?, color).as_os_str(),
         "\n\n".as_ref(),
         lines.join("\n").as_ref(),
     ]))
+}
+
+/// `path` in the path style, as text that may not be UTF-8.
+fn paint_path(path: PathBuf, color: bool) -> OsString {
+    let (on, off) = wrap(PATH, color);
+
+    text(&[on.as_ref(), path.as_os_str(), off.as_ref()])
 }
 
 /// One line per distinct failure message, naming the tests that share it.
@@ -148,19 +184,20 @@ fn width<'a>(names: impl Iterator<Item = &'a String>) -> usize {
     names.map(|name| name.chars().count()).max().unwrap_or(0)
 }
 
-/// `25 pts`, `2.5 pts` or `1 pt`.
+/// `25 points`, `2.5 points` or `1 point`.
 fn points<I: Interpreter>(i: &I, points: f64) -> String {
     let shown = i.host().g(points);
 
     if points == 1.0 {
-        format!("{shown} pt")
+        format!("{shown} point")
     } else {
-        format!("{shown} pts")
+        format!("{shown} points")
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mogs_cli::style::Caps;
     use mogs_schema::{BundleConfig, BundleQuestion, TestCell};
 
     use super::*;
@@ -201,8 +238,18 @@ mod tests {
         }
     }
 
+    const PLAIN: Caps = Caps {
+        color: false,
+        spinner: false,
+        unicode: false,
+    };
+
     fn report_text(built: &Built) -> String {
-        utf8(&report(&Fake::default(), built).unwrap()).to_string()
+        report_with(built, PLAIN)
+    }
+
+    fn report_with(built: &Built, caps: Caps) -> String {
+        utf8(&report(&Fake::default(), built, caps).unwrap()).to_string()
     }
 
     fn outcome(name: &str, passed: bool, message: &str, reason: Option<FailureReason>) -> Outcome {
@@ -265,11 +312,10 @@ mod tests {
         let student = native("demo/dist/student/hw.zip");
 
         assert_eq!(
-            text.lines().take(4).collect::<Vec<_>>(),
+            text.lines().take(3).collect::<Vec<_>>(),
             [
-                "All done!",
-                &format!("Upload to Gradescope  : {zip}"),
-                &format!("Distribute to students: {student}"),
+                &format!("Upload to Gradescope    {zip}"),
+                &format!("Distribute to students  {student}"),
                 "",
             ]
         );
@@ -282,8 +328,8 @@ mod tests {
         let student = native("/elsewhere/demo/dist/student/hw.zip");
 
         assert_eq!(
-            text.lines().nth(2),
-            Some(format!("Distribute to students: {student}").as_str())
+            text.lines().nth(1),
+            Some(format!("Distribute to students  {student}").as_str())
         );
     }
 
@@ -305,22 +351,50 @@ mod tests {
             by_hand(question("q4", "Essay", 1.0), &["no question text"]),
         ];
 
-        let text = report_text(&built(Path::new("/x/dist"), questions, &["careful"]));
+        let text = report_text(&built(
+            Path::new("/x/dist"),
+            questions,
+            &["careful", "first\nsecond"],
+        ));
 
         assert_eq!(
             text.split_once("\n\n").unwrap().1,
             "Question        Public  Hidden  Points\n\
              Average              0       0       4\n\
              Reading scores       0       0     2.5\n\
+             --------------------------------------\n\
              Total                              6.5\n\
              \n\
-             Not in the autograder total:\n\
-             - q3 Proof: 5 pts, graded by hand\n    ## Question 3\n    (b) Then\n\
-             - q4 Essay: 1 pt, graded by hand\n    no question text\n\
+             Graded by hand, not in the total\n  \
+             q3 Proof  5 points\n      ## Question 3\n      (b) Then\n  \
+             q4 Essay  1 point\n      no question text\n\
              \n\
-             Warnings:\n\
-             - careful"
+             warning: careful\n\
+             warning: first\n         second"
         );
+    }
+
+    #[test]
+    fn report_draws_the_rule_in_unicode_only_on_a_unicode_terminal() {
+        let questions = vec![question("q1", "Average", 4.0)];
+        let built = built(Path::new("/x/dist"), questions, &[]);
+        let unicode = Caps {
+            unicode: true,
+            ..PLAIN
+        };
+        let colored = Caps {
+            color: true,
+            ..PLAIN
+        };
+        let both = Caps {
+            color: true,
+            unicode: true,
+            ..PLAIN
+        };
+
+        assert!(report_with(&built, unicode).contains(&"-".repeat(32)));
+        assert!(report_with(&built, colored).contains(&"-".repeat(32)));
+        assert!(report_with(&built, both).contains(&"\u{2500}".repeat(32)));
     }
 
     #[test]
@@ -330,7 +404,7 @@ mod tests {
         let text = report_text(&built(Path::new("/x/dist"), questions, &[]));
 
         assert!(text.ends_with(
-            "Not in the autograder total:\n- q5 Proof: collected in the PDF, not graded\n    \
+            "Graded by hand, not in the total\n  q5 Proof  0 points, collected in the PDF\n      \
              Prove it."
         ));
     }

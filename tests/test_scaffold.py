@@ -311,4 +311,4 @@ def test_init_notebook_builds(tmp_path, capsys):
 
     assert code == 0
     assert re.search(r"^Total +4$", out, re.MULTILINE), out
-    assert "Warnings:" not in out
+    assert "warning:" not in out

@@ -12,11 +12,12 @@ mod interpreter;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use mogs_cli::style::Caps;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 
 pub(crate) use self::platform::autograde;
-use crate::cli::{failed, print};
+use crate::cli::{caps_for, failed, print};
 use crate::host::PyHost;
 use crate::python::pathlib;
 
@@ -26,7 +27,9 @@ use crate::python::pathlib;
 pub(crate) fn build(py: Python<'_>, folder: &Path) -> PyResult<i64> {
     let folder: PathBuf = pathlib(py, folder)?.extract()?;
 
-    match built(py, &folder) {
+    let caps = caps_for(py, false)?;
+
+    match built(py, &folder, caps) {
         Ok(report) => {
             print(py, report.into_pyobject(py)?, false, "\n")?;
             Ok(0)
@@ -41,13 +44,13 @@ pub(crate) fn build(py: Python<'_>, folder: &Path) -> PyResult<i64> {
     }
 }
 
-/// The report of a build of `folder`, with the GIL released. An error the host kept comes
-/// first.
-fn built(py: Python<'_>, folder: &Path) -> PyResult<OsString> {
+/// The report of a build of `folder` for a stdout that can show `caps`, with the GIL released.
+/// An error the host kept comes first.
+fn built(py: Python<'_>, folder: &Path, caps: Caps) -> PyResult<OsString> {
     let host = PyHost::default();
     let result = py.detach(|| {
         let built = mogs_build::build::build(&host, folder)?;
-        mogs_build::report::report(&host, &built)
+        mogs_build::report::report(&host, &built, caps)
     });
 
     host.finish(result, |error| error)
