@@ -137,6 +137,6 @@ make fix         # ruff fixes, then ruff format and cargo fmt
 ## Git
 
 - Never commit to `main`. Work on a branch off `main` and open one plain PR
-  into `main`, one commit per logical change. Don't stack PRs. Use plain
-  conventional commit messages.
+  into `main`, one commit per logical change. Use plain conventional commit
+  messages.
 - No design notes or plans in the repo.
