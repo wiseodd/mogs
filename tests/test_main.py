@@ -181,6 +181,31 @@ def test_infinite_points_reach_results_json(paths):
     assert '"score": Infinity' in paths.results.read_text(encoding="utf-8")
 
 
+def test_autograde_without_source_folder_is_a_plain_error(tmp_path, capsys):
+    argv = [
+        "autograde",
+        "--source",
+        str(tmp_path / "nope"),
+        "--submission",
+        str(tmp_path / "s"),
+        "--results",
+        str(tmp_path / "r" / "results.json"),
+        "--workdir",
+        str(tmp_path / "w"),
+    ]
+
+    code = main(argv)
+
+    stderr = capsys.readouterr().err
+    assert code == 1
+    assert stderr == (
+        f"Grading failed.\nmogs autograde runs only on Gradescope: {tmp_path / 'nope'} not found.\n"
+    )
+    assert "Traceback" not in stderr
+    assert not (tmp_path / "r").exists()
+    assert not (tmp_path / "w").exists()
+
+
 def test_unreadable_bundle_still_writes_results(paths):
     (paths.source / "bundle.json").write_text("{not json", encoding="utf-8")
     paths.add("solution.py")
