@@ -154,7 +154,7 @@ def test_edit_names_a_missing_path(missing, tmp_path, monkeypatch, capsys, marim
     code = main(["edit", missing])
 
     assert code == 1
-    assert capsys.readouterr().err == f"Edit failed.\n{missing} does not exist.\n"
+    assert capsys.readouterr().err == f"error: Edit failed\n  {missing} does not exist.\n"
 
 
 def test_edit_reports_a_failed_launch(assignment, tmp_path, monkeypatch, capsys):
@@ -167,7 +167,9 @@ def test_edit_reports_a_failed_launch(assignment, tmp_path, monkeypatch, capsys)
     code = main(["edit", str(assignment)])
 
     assert code == 1
-    assert capsys.readouterr().err == f"Edit failed.\n{python.value}\n"
+    assert capsys.readouterr().err == (
+        f"     Opening {assignment / 'hw.py'} in marimo\nerror: Edit failed\n  {python.value}\n"
+    )
 
 
 def test_edit_writes_the_header_from_the_requirements_first(assignment, marimo, capsys):
@@ -189,9 +191,10 @@ def test_edit_writes_the_header_from_the_requirements_first(assignment, marimo, 
         "# ///\n"
     )
     assert capsys.readouterr().err == (
-        f"Warning: The header of {notebook} listed 'scipy', which "
+        f"warning: The header of {notebook} listed 'scipy', which "
         f"{assignment / 'requirements.txt'} does not. Add them to "
         f"{assignment / 'requirements.txt'}; mogs rewrites the header from it.\n"
+        f"     Opening {notebook} in marimo\n"
     )
     assert len(marimo.commands) == 1
 

@@ -63,7 +63,7 @@ pub fn main(py: Python<'_>, argv: Option<Vec<OsString>>) -> PyResult<i64> {
 /// `codecs.lookup` names its `encoding` `utf-8`. A Windows console that refuses ANSI escapes
 /// counts as no terminal. On Windows, text beyond ASCII also needs `WT_SESSION`, which Windows
 /// Terminal sets.
-fn caps_for(py: Python<'_>, to_stderr: bool) -> PyResult<Caps> {
+pub(crate) fn caps_for(py: Python<'_>, to_stderr: bool) -> PyResult<Caps> {
     let stream = py
         .import("sys")?
         .getattr(if to_stderr { "stderr" } else { "stdout" })?;
@@ -123,28 +123,45 @@ pub(crate) fn print(
     Ok(())
 }
 
-/// Print `<what> failed.` and `message` on stderr, and give exit code 1.
+/// Print `error: <what> failed` and `message` on stderr, indented two spaces, and give exit
+/// code 1.
 pub(crate) fn fail(py: Python<'_>, what: &str, message: Bound<'_, PyString>) -> PyResult<i64> {
-    let text = PyString::new(py, &format!("{what} failed.\n"))
-        .add(message)?
+    let indented = py
+        .import("textwrap")?
+        .call_method1("indent", (message, "  "))?
+        .cast_into::<PyString>()?;
+
+    fail_with(py, what, indented)
+}
+
+/// Print `error: <what> failed` and `body` as it is on stderr, and give exit code 1.
+fn fail_with(py: Python<'_>, what: &str, body: Bound<'_, PyString>) -> PyResult<i64> {
+    let color = caps_for(py, true)?.color;
+    let head = format!(
+        "{}{}\n",
+        style::paint(style::ERROR, "error", color),
+        style::paint(style::HEADING, &format!(": {what} failed"), color),
+    );
+    let text = PyString::new(py, &head)
+        .add(body)?
         .cast_into::<PyString>()?;
     print(py, text, true, "\n")?;
 
     Ok(1)
 }
 
-/// Print `<what> failed.` and the message of `error` if it is a `UsageError` or an
+/// Print `error: <what> failed` and the message of `error` if it is a `UsageError` or an
 /// `OSError`, and give exit code 1; raise any other error.
 ///
 /// A `UsageError` whose `diagnostic.span` names a file is drawn on that file's lines, in
-/// color when stderr is a terminal and `NO_COLOR` is unset. Without such a span, when the
-/// file no longer holds the span, or when drawing panics, its text is printed as it is.
+/// color when stderr takes it (`caps_for`). Without such a span, when the file no longer
+/// holds the span, or when drawing panics, its text is printed as it is.
 pub(crate) fn failed(py: Python<'_>, what: &str, error: PyErr) -> PyResult<i64> {
     if error.is_instance_of::<UsageError>(py) {
         let value = error.value(py);
 
         return match drawn(py, value)? {
-            Some(text) => fail(py, what, PyString::new(py, &text)),
+            Some(text) => fail_with(py, what, PyString::new(py, &text)),
             None => fail(py, what, value.str()?),
         };
     }

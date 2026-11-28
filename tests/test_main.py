@@ -199,7 +199,8 @@ def test_autograde_without_source_folder_is_a_plain_error(tmp_path, capsys):
     stderr = capsys.readouterr().err
     assert code == 1
     assert stderr == (
-        f"Grading failed.\nmogs autograde runs only on Gradescope: {tmp_path / 'nope'} not found.\n"
+        "error: Grading failed\n"
+        f"  mogs autograde runs only on Gradescope: {tmp_path / 'nope'} not found.\n"
     )
     assert "Traceback" not in stderr
     assert not (tmp_path / "r").exists()

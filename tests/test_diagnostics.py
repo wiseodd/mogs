@@ -318,7 +318,7 @@ def test_cli_draws_a_located_config_error(tmp_path, monkeypatch):
     assert (
         err
         == """\
-Build failed.
+error: Build failed
 error: `points` must be a number >= 0, got '10'.
   --> hw/hw.py:17:29
    |
@@ -337,7 +337,7 @@ def test_cli_draws_a_syntax_error(tmp_path, monkeypatch):
     assert (
         err
         == f"""\
-Build failed.
+error: Build failed
 error: The notebook is not valid Python {RUNNING_PYTHON}: '(' was never closed
   --> hw/hw.py:17:9
    |
@@ -356,7 +356,7 @@ def test_cli_draws_a_located_source_error(tmp_path, monkeypatch):
     assert (
         err
         == """\
-Build failed.
+error: Build failed
 error: unexpected `@app.cel` here.
   --> hw/hw.py:21:2
    |
@@ -373,7 +373,7 @@ def test_cli_draws_a_solution_marker_error(tmp_path, monkeypatch):
     assert (
         err
         == """\
-Build failed.
+error: Build failed
 error: `# SOLUTION` must end a statement.
   --> hw/hw.py:17:5
    |
@@ -390,7 +390,7 @@ def test_cli_suggests_title_for_a_positional_string(tmp_path, monkeypatch):
     assert (
         err
         == """\
-Build failed.
+error: Build failed
 error: pass `points` and `title` as keywords, e.g. mogs.grade("q1", points=10).
   --> hw/hw.py:17:22
    |
@@ -410,7 +410,7 @@ def test_cli_lines_up_the_caret_after_a_tab_and_non_ascii(tmp_path, monkeypatch)
     assert (
         err
         == """\
-Build failed.
+error: Build failed
 error: `points` must be a number >= 0, got '10'.
   --> hw/hw.py:17:40
    |
@@ -431,7 +431,7 @@ def test_cli_draws_a_validation_error_with_its_file(tmp_path, monkeypatch):
     assert (
         err
         == """\
-Build failed.
+error: Build failed
 error: put the cell body on its own lines.
  --> hw/hw.py:5:1
   |
@@ -448,7 +448,7 @@ def test_cli_keeps_the_plain_form_without_a_location(tmp_path, monkeypatch):
 
     assert code == 1
     assert err == (
-        "Build failed.\nThe notebook has no questions. End each one with a "
+        "error: Build failed\n  The notebook has no questions. End each one with a "
         '`mogs.grade("q1", points=...)` cell.\n'
     )
 
@@ -463,6 +463,7 @@ def test_cli_colors_only_a_terminal_without_no_color(tmp_path, monkeypatch):
     (tmp_path / "hw").mkdir()
     (tmp_path / "hw" / "hw.py").write_text(src, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("NO_COLOR", raising=False)
 
     terminal = Terminal()
@@ -476,9 +477,9 @@ def test_cli_colors_only_a_terminal_without_no_color(tmp_path, monkeypatch):
     assert main(["build", "hw"]) == 1
     plain = terminal.getvalue()
 
-    assert colored.startswith("Build failed.\n\x1b[")
+    assert colored.startswith("\x1b[") and "Build failed\x1b[0m\n\x1b[" in colored
     assert "\x1b[" not in plain
-    assert plain.startswith("Build failed.\nerror: `points` must be")
+    assert plain.startswith("error: Build failed\nerror: `points` must be")
 
 
 def test_span_of_line_skips_indent_and_trailing_blanks():

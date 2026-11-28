@@ -19,9 +19,9 @@ def init(folder: Path, capsys: pytest.CaptureFixture[str]) -> Path:
     out = capsys.readouterr().out
 
     assert code == 0, out
-    assert out.startswith("Created ")
+    assert out.startswith("     Created ")
 
-    return Path(out.splitlines()[0].removeprefix("Created "))
+    return Path(out.splitlines()[0].removeprefix("     Created "))
 
 
 def test_init_writes_one_notebook_named_after_the_folder(tmp_path, capsys):
@@ -170,7 +170,7 @@ def test_init_refuses_a_folder_with_files(tmp_path, monkeypatch, capsys):
 
     assert code == 1
     assert capsys.readouterr().err == (
-        "Init failed.\nA12 is not empty. Pick a new folder for the assignment.\n"
+        "error: Init failed\n  A12 is not empty. Pick a new folder for the assignment.\n"
     )
     assert (tmp_path / "A12" / "notes.txt").read_text(encoding="utf-8") == "mine"
 
@@ -182,7 +182,7 @@ def test_init_refuses_a_file(tmp_path, monkeypatch, capsys):
     code = main(["init", "A12"])
 
     assert code == 1
-    assert capsys.readouterr().err == "Init failed.\nA12 is not a folder.\n"
+    assert capsys.readouterr().err == "error: Init failed\n  A12 is not a folder.\n"
 
 
 def test_init_refuses_a_name_unfit_for_windows(tmp_path, capsys):
@@ -190,7 +190,7 @@ def test_init_refuses_a_name_unfit_for_windows(tmp_path, capsys):
 
     assert code == 1
     assert capsys.readouterr().err.startswith(
-        "Init failed.\nAssignment name: `name` 'con' is not a valid file name on Windows."
+        "error: Init failed\n  Assignment name: `name` 'con' is not a valid file name on Windows."
     )
     assert not (tmp_path / "con").exists()
 
@@ -207,7 +207,7 @@ def test_init_names_a_dangling_link_after_its_target(tmp_path, monkeypatch, caps
 
     assert code == 1
     assert capsys.readouterr().err.startswith(
-        "Init failed.\nAssignment name: `name` 'con' is not a valid file name on Windows."
+        "error: Init failed\n  Assignment name: `name` 'con' is not a valid file name on Windows."
     )
 
 
@@ -227,7 +227,7 @@ def test_init_reports_a_folder_it_cannot_look_at(tmp_path, monkeypatch, capsys):
         (tmp_path / "locked").chmod(0o755)
 
     assert code == 1
-    assert capsys.readouterr().err == f"Init failed.\n{python.value}\n"
+    assert capsys.readouterr().err == f"error: Init failed\n  {python.value}\n"
 
 
 def test_init_reports_a_folder_it_cannot_make(tmp_path, monkeypatch, capsys):
@@ -240,7 +240,7 @@ def test_init_reports_a_folder_it_cannot_make(tmp_path, monkeypatch, capsys):
     code = main(["init", str(Path("f", "sub"))])
 
     assert code == 1
-    assert capsys.readouterr().err == f"Init failed.\n{python.value}\n"
+    assert capsys.readouterr().err == f"error: Init failed\n  {python.value}\n"
 
 
 def test_cli_init_says_what_to_do_next(tmp_path, monkeypatch, capsys):
@@ -251,9 +251,11 @@ def test_cli_init_says_what_to_do_next(tmp_path, monkeypatch, capsys):
 
     assert code == 0
     assert out.splitlines() == [
-        f"Created {Path('A12', 'A12.py')}",
-        "Edit it  : mogs edit A12",
-        "Build it : mogs build A12",
+        f"     Created {Path('A12', 'A12.py')}",
+        "",
+        "Next steps",
+        "  mogs edit A12    write the questions, tests and solutions",
+        "  mogs build A12   make the student zip and the autograder zip",
     ]
 
 
@@ -274,9 +276,11 @@ def test_cli_init_keeps_bytes_that_are_not_utf_8(folder, tmp_path, mogs_script):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
-        b"Created " + folder + b"/" + name + b".py",
-        b"Edit it  : mogs edit '" + folder + b"'",
-        b"Build it : mogs build '" + folder + b"'",
+        b"     Created " + folder + b"/" + name + b".py",
+        b"",
+        b"Next steps",
+        b"  mogs edit '" + folder + b"'    write the questions, tests and solutions",
+        b"  mogs build '" + folder + b"'   make the student zip and the autograder zip",
     ]
     assert os.path.isfile(bytes(tmp_path) + b"/" + folder + b"/" + name + b".py")
 
@@ -290,9 +294,11 @@ def test_cli_init_shows_paths_as_python_does(tmp_path, monkeypatch, capsys):
 
     assert code == 0
     assert out.splitlines() == [
-        f"Created {created}",
-        "Edit it  : mogs edit 'Bob'\"'\"'s HW'",
-        "Build it : mogs build 'Bob'\"'\"'s HW'",
+        f"     Created {created}",
+        "",
+        "Next steps",
+        "  mogs edit 'Bob'\"'\"'s HW'    write the questions, tests and solutions",
+        "  mogs build 'Bob'\"'\"'s HW'   make the student zip and the autograder zip",
     ]
 
 

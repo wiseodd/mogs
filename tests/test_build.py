@@ -393,7 +393,8 @@ def test_broken_solution_fails_naming_the_test(tmp_path, capsys):
 
     assert code == 1
     assert err.startswith(
-        "Build failed.\nThe solved copy of hw.py does not get full marks. Failing tests:\n- "
+        "error: Build failed\n  The solved copy of hw.py does not get full marks. "
+        "Failing tests:\n  - "
     )
     assert "test_q1_whole_numbers" in err
     assert "test_q1_negative" in err
@@ -411,11 +412,11 @@ def test_failing_hidden_test_fails_the_build_naming_it(tmp_path, capsys):
 
     assert code == 1
     assert err == (
-        "Build failed.\nThe solved copy of hw.py does not get full marks. Failing tests:\n"
-        "- test_q1_negative: In test_q1_negative, line 6:\n"
-        "        assert mean([-4, 4, -6]) == 2\n"
-        "    AssertionError: assert -2.0 == 2\n"
-        "     +  where -2.0 = mean([-4, 4, -6])\n"
+        "error: Build failed\n  The solved copy of hw.py does not get full marks. Failing tests:\n"
+        "  - test_q1_negative: In test_q1_negative, line 6:\n"
+        "          assert mean([-4, 4, -6]) == 2\n"
+        "      AssertionError: assert -2.0 == 2\n"
+        "       +  where -2.0 = mean([-4, 4, -6])\n"
     )
 
 
@@ -433,7 +434,7 @@ def test_hanging_solution_stops_at_the_budget(tmp_path, capsys):
 
     assert code == 1
     assert capsys.readouterr().err == (
-        "Build failed.\nThe tests of the solved copy of hw.py did not finish within the "
+        "error: Build failed\n  The tests of the solved copy of hw.py did not finish within the "
         "assignment's `budget` of 2 s.\n"
     )
     assert not (folder / "dist").exists()
@@ -479,7 +480,7 @@ def test_validation_errors_all_listed_and_no_dist(tmp_path, capsys):
     err = capsys.readouterr().err
 
     assert code == 1
-    assert err.startswith(f"Build failed.\n{folder / 'hw.py'} has ")
+    assert err.startswith(f"error: Build failed\n  {folder / 'hw.py'} has ")
     assert "Question `q7` has no tests" in err
     assert "test_q2_reads_scores" in err
     assert "test_q9_single" in err
@@ -495,8 +496,8 @@ def test_two_candidates_listed(tmp_path, capsys):
 
     assert code == 1
     assert err == (
-        f"Build failed.\nSeveral notebooks in {folder} call `mogs.assignment(...)`; keep "
-        "exactly one:\n  hw.py\n  other.py\n"
+        f"error: Build failed\n  Several notebooks in {folder} call `mogs.assignment(...)`; keep "
+        "exactly one:\n    hw.py\n    other.py\n"
     )
 
 
@@ -511,7 +512,9 @@ def test_missing_folder_fails_the_build(tmp_path, capsys):
     code = main(["build", str(tmp_path / "nope")])
 
     assert code == 1
-    assert capsys.readouterr().err == f"Build failed.\n{tmp_path / 'nope'} does not exist.\n"
+    assert capsys.readouterr().err == (
+        f"error: Build failed\n  {tmp_path / 'nope'} does not exist.\n"
+    )
 
 
 # What `marimo convert` makes of an otter-assign notebook's raw cells.
@@ -673,7 +676,7 @@ def test_bad_data_files(tmp_path, files, message):
     result = build(folder)
 
     assert result.code == 1
-    assert result.err.startswith("Build failed.\nmogs.assignment() `files`")
+    assert result.err.startswith("error: Build failed\n  mogs.assignment() `files`")
     assert message in result.err
     assert not (folder / "dist").exists()
 
@@ -751,7 +754,7 @@ def test_bad_python_version_is_refused(tmp_path):
 
     assert result.code == 1
     assert result.err == (
-        'Build failed.\nmogs.assignment() `python` must be a version such as "3.13", got '
+        'error: Build failed\n  mogs.assignment() `python` must be a version such as "3.13", got '
         "'latest'.\n"
     )
     assert not (folder / "dist").exists()
@@ -891,7 +894,7 @@ def test_bad_python_version_comes_before_an_unreadable_data_file(tmp_path):
 
     assert result.code == 1
     assert result.err == (
-        'Build failed.\nmogs.assignment() `python` must be a version such as "3.13", got '
+        'error: Build failed\n  mogs.assignment() `python` must be a version such as "3.13", got '
         "'latest'.\n"
     )
 
@@ -906,7 +909,7 @@ def test_os_error_names_dist_as_python_shows_it(tmp_path, monkeypatch):
     result = build(Path("."))
 
     assert result.code == 1
-    assert result.err == "Build failed.\n[Errno 17] File exists: 'dist'\n"
+    assert result.err == "error: Build failed\n  [Errno 17] File exists: 'dist'\n"
 
 
 def test_build_inputs_give_the_prompts_of_written_questions(tmp_path):
