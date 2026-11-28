@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser};
 
 /// The `mogs` command.
 #[derive(Debug, Parser)]
@@ -102,11 +103,59 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Exit> 
 
     Cli::try_parse_from(argv)
         .map(|cli| cli.command)
-        .map_err(|error| Exit {
-            text: error.render().to_string(),
-            to_stderr: error.use_stderr(),
-            code: error.exit_code(),
+        .map_err(|error| {
+            let error = without_hidden_suggestion(error);
+
+            Exit {
+                text: error.render().to_string(),
+                to_stderr: error.use_stderr(),
+                code: error.exit_code(),
+            }
         })
+}
+
+/// `error` with hidden commands removed from its "similar subcommand" tip, and the tip dropped
+/// when only hidden commands were suggested.
+fn without_hidden_suggestion(error: clap::Error) -> clap::Error {
+    if error.kind() != ErrorKind::InvalidSubcommand {
+        return error;
+    }
+
+    let Some(ContextValue::Strings(suggested)) = error.get(ContextKind::SuggestedSubcommand) else {
+        return error;
+    };
+
+    let command = Cli::command();
+    let visible: Vec<String> = suggested
+        .iter()
+        .filter(|name| {
+            !command
+                .find_subcommand(name)
+                .is_some_and(clap::Command::is_hide_set)
+        })
+        .cloned()
+        .collect();
+
+    if visible.len() == suggested.len() {
+        return error;
+    }
+
+    let mut rebuilt = clap::Error::new(ErrorKind::InvalidSubcommand).with_cmd(&command);
+
+    for kind in [ContextKind::InvalidSubcommand, ContextKind::Usage] {
+        if let Some(value) = error.get(kind) {
+            rebuilt.insert(kind, value.clone());
+        }
+    }
+
+    if !visible.is_empty() {
+        rebuilt.insert(
+            ContextKind::SuggestedSubcommand,
+            ContextValue::Strings(visible),
+        );
+    }
+
+    rebuilt
 }
 
 #[cfg(test)]
@@ -302,5 +351,39 @@ mod tests {
             assert_eq!(exit.code, 2, "{args:?}");
             assert!(exit.text.starts_with("error: "), "{}", exit.text);
         }
+    }
+
+    #[test]
+    fn typo_never_suggests_a_hidden_command() {
+        for args in [&["autograd"][..], &["a"]] {
+            let exit = parsed(args).unwrap_err();
+
+            assert_eq!(exit.code, 2, "{args:?}");
+            assert!(!exit.text.contains("autograde"), "{}", exit.text);
+            assert!(
+                exit.text.contains("unrecognized subcommand"),
+                "{}",
+                exit.text
+            );
+        }
+    }
+
+    #[test]
+    fn typo_suggests_a_visible_command() {
+        let exit = parsed(&["biuld"]).unwrap_err();
+
+        assert!(
+            exit.text.contains("a similar subcommand exists: 'build'"),
+            "{}",
+            exit.text
+        );
+    }
+
+    #[test]
+    fn typo_close_to_both_keeps_only_the_visible_tip() {
+        let exit = parsed(&["u"]).unwrap_err();
+
+        assert!(exit.text.contains("'build'"), "{}", exit.text);
+        assert!(!exit.text.contains("autograde"), "{}", exit.text);
     }
 }
