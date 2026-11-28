@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use mogs_cli::Command;
 use mogs_cli::diagnostic::{Located, render};
+use mogs_cli::style::{self, Caps};
 use pyo3::exceptions::{PyBaseException, PyOSError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
@@ -36,7 +37,9 @@ pub fn main(py: Python<'_>, argv: Option<Vec<OsString>>) -> PyResult<i64> {
     let command = match mogs_cli::parse(argv) {
         Ok(command) => command,
         Err(exit) => {
-            print(py, PyString::new(py, &exit.text), exit.to_stderr, "")?;
+            let caps = caps_for(py, exit.to_stderr)?;
+            let text = if caps.color { &exit.styled } else { &exit.text };
+            print(py, PyString::new(py, text), exit.to_stderr, "")?;
             return Ok(exit.code.into());
         }
     };
@@ -52,6 +55,49 @@ pub fn main(py: Python<'_>, argv: Option<Vec<OsString>>) -> PyResult<i64> {
             workdir,
         } => crate::build::autograde(py, [source, submission, results, workdir]),
     }
+}
+
+/// What `sys.stderr` or `sys.stdout` can show (`style::caps`).
+///
+/// A stream that is `None`, as under `pythonw`, is not a terminal. It takes UTF-8 when
+/// `codecs.lookup` names its `encoding` `utf-8`. A Windows console that refuses ANSI escapes
+/// counts as no terminal. On Windows, text beyond ASCII also needs `WT_SESSION`, which Windows
+/// Terminal sets.
+fn caps_for(py: Python<'_>, to_stderr: bool) -> PyResult<Caps> {
+    let stream = py
+        .import("sys")?
+        .getattr(if to_stderr { "stderr" } else { "stdout" })?;
+    let term = std::env::var_os("TERM");
+    let no_color = std::env::var_os("NO_COLOR");
+    let windows_terminal = cfg!(not(windows)) || std::env::var_os("WT_SESSION").is_some();
+
+    if stream.is_none() {
+        return Ok(style::caps(
+            false,
+            term.as_deref(),
+            no_color.as_deref(),
+            false,
+            windows_terminal,
+        ));
+    }
+
+    let terminal: bool = stream.call_method0("isatty")?.extract()?;
+    let encoding = stream.getattr("encoding")?;
+    let utf8 = !encoding.is_none()
+        && py
+            .import("codecs")?
+            .call_method1("lookup", (encoding,))?
+            .getattr("name")?
+            .extract::<String>()?
+            == "utf-8";
+
+    Ok(style::caps(
+        terminal && style::ansi(),
+        term.as_deref(),
+        no_color.as_deref(),
+        utf8,
+        windows_terminal,
+    ))
 }
 
 /// `print(text, file=sys.stderr if to_stderr else sys.stdout, end=end)`.
@@ -139,12 +185,7 @@ fn drawn(py: Python<'_>, error: &Bound<'_, PyBaseException>) -> PyResult<Option<
         help: diagnostic.getattr("help")?.extract()?,
     };
 
-    let terminal: bool = py
-        .import("sys")?
-        .getattr("stderr")?
-        .call_method0("isatty")?
-        .extract()?;
-    let color = terminal && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    let color = caps_for(py, true)?.color;
 
     // A bug in the drawing must not hide the user's error: its plain text prints instead.
     // Rust's panic hook still prints the panic message to stderr first, on purpose.

@@ -3,12 +3,35 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use clap::builder::StyledStr;
+use clap::builder::Styles;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
+
+use crate::style::{ERROR, HINT, PATH, VERB, WARNING};
+
+/// The colors of clap's help and usage errors.
+fn styles() -> Styles {
+    Styles::styled()
+        .header(VERB)
+        .usage(VERB)
+        .literal(PATH.bold())
+        .placeholder(PATH)
+        .error(ERROR)
+        .valid(VERB)
+        .invalid(WARNING)
+}
+
+/// The line that ends the help, dim when colored.
+fn docs() -> StyledStr {
+    StyledStr::from(format!("{HINT}Docs: https://mogs.kristia.de{HINT:#}"))
+}
 
 /// The `mogs` command.
 #[derive(Debug, Parser)]
 #[command(
+    styles = styles(),
+    after_help = docs(),
     name = "mogs",
     version,
     about = "Build Gradescope autograders from marimo notebooks.",
@@ -31,28 +54,28 @@ pub struct Cli {
 #[derive(Debug, PartialEq, Eq, clap::Subcommand)]
 pub enum Command {
     #[command(
-        about = "start a new assignment",
+        about = "Start a new assignment",
         long_about = "Create DIR with one notebook, DIR/<name of DIR>.py, holding the assignment \
                       cell, a guide and two example questions."
     )]
     Init {
-        #[arg(value_name = "DIR", help = "new assignment folder")]
+        #[arg(value_name = "DIR", help = "New assignment folder")]
         dir: PathBuf,
     },
     #[command(
-        about = "open the source notebook in marimo's editor",
+        about = "Open the source notebook in marimo's editor",
         long_about = "Run `marimo edit --sandbox` on the source notebook PATH, or the one in \
                       the assignment folder PATH, with the marimo installed next to mogs."
     )]
     Edit {
         #[arg(
             value_name = "PATH",
-            help = "source notebook, or the assignment folder with it"
+            help = "Source notebook, or the assignment folder with it"
         )]
         path: PathBuf,
     },
     #[command(
-        about = "build the student notebook and the autograder zip",
+        about = "Build the student notebook and the autograder zip",
         long_about = "Build DIR/dist/student/ and DIR/dist/autograder/ (the autograder zip and \
                       the solved student notebook) from the notebook in DIR, after running \
                       every test on the solved copy."
@@ -60,7 +83,7 @@ pub enum Command {
     Build {
         #[arg(
             value_name = "DIR",
-            help = "assignment folder with the source notebook"
+            help = "Assignment folder with the source notebook"
         )]
         dir: PathBuf,
     },
@@ -87,6 +110,8 @@ pub enum Command {
 pub struct Exit {
     /// The text, which ends with a newline.
     pub text: String,
+    /// The same text with ANSI colors, for a stream that takes color.
+    pub styled: String,
     /// Whether the text goes to stderr: usage errors do, help and the version do not.
     pub to_stderr: bool,
     /// The exit code: 0 for help and the version, 2 for usage errors.
@@ -108,6 +133,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Exit> 
 
             Exit {
                 text: error.render().to_string(),
+                styled: error.render().ansi().to_string(),
                 to_stderr: error.use_stderr(),
                 code: error.exit_code(),
             }
@@ -198,25 +224,25 @@ mod tests {
         let expected = [
             vec![
                 "init",
-                "start a new assignment",
+                "Start a new assignment",
                 "Create DIR with one notebook, DIR/<name of DIR>.py, holding the assignment \
                  cell, a guide and two example questions.",
-                "DIR: new assignment folder",
+                "DIR: New assignment folder",
             ],
             vec![
                 "edit",
-                "open the source notebook in marimo's editor",
+                "Open the source notebook in marimo's editor",
                 "Run `marimo edit --sandbox` on the source notebook PATH, or the one in the \
                  assignment folder PATH, with the marimo installed next to mogs.",
-                "PATH: source notebook, or the assignment folder with it",
+                "PATH: Source notebook, or the assignment folder with it",
             ],
             vec![
                 "build",
-                "build the student notebook and the autograder zip",
+                "Build the student notebook and the autograder zip",
                 "Build DIR/dist/student/ and DIR/dist/autograder/ (the autograder zip and the \
                  solved student notebook) from the notebook in DIR, after running every test \
                  on the solved copy.",
-                "DIR: assignment folder with the source notebook",
+                "DIR: Assignment folder with the source notebook",
             ],
         ];
 
@@ -232,6 +258,72 @@ mod tests {
             cli.get_about().map(ToString::to_string).as_deref(),
             Some("Build Gradescope autograders from marimo notebooks.")
         );
+    }
+
+    #[test]
+    fn help_texts_start_uppercase() {
+        let cli = Cli::command();
+        let mut texts = Vec::new();
+
+        for command in cli
+            .get_subcommands()
+            .filter(|command| !command.is_hide_set())
+        {
+            texts.extend(command.get_about().map(ToString::to_string));
+            texts.extend(
+                command
+                    .get_positionals()
+                    .filter_map(|arg| arg.get_help().map(ToString::to_string)),
+            );
+        }
+
+        assert!(!texts.is_empty());
+        for text in texts {
+            assert!(text.starts_with(char::is_uppercase), "{text}");
+        }
+    }
+
+    #[test]
+    fn help_ends_with_the_docs_link() {
+        let exit = parsed(&["--help"]).unwrap_err();
+
+        assert!(
+            exit.text
+                .trim_end()
+                .ends_with("Docs: https://mogs.kristia.de"),
+            "{}",
+            exit.text
+        );
+        assert!(!exit.text.contains('\u{1b}'));
+        assert!(exit.styled.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn styled_text_is_the_text_with_colors() {
+        let exit = parsed(&["nope"]).unwrap_err();
+
+        assert!(exit.styled.contains('\u{1b}'));
+        assert_eq!(strip(&exit.styled), exit.text);
+    }
+
+    /// `text` without its ANSI escapes.
+    fn strip(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+
+        out
     }
 
     #[test]
@@ -316,6 +408,7 @@ mod tests {
             parsed(&["--version"]),
             Err(Exit {
                 text: format!("mogs {}\n", env!("CARGO_PKG_VERSION")),
+                styled: format!("mogs {}\n", env!("CARGO_PKG_VERSION")),
                 to_stderr: false,
                 code: 0,
             })
