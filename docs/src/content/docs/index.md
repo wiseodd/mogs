@@ -8,13 +8,21 @@ The notebook contains the solutions and the tests, and the tests are plain `pyte
 
 ## Install
 
-Install it as a `uv` tool:
+With Homebrew (macOS on Apple silicon, or Linux):
+
+```bash
+brew install wiseodd/tap/mogs
+```
+
+Or as a `uv` tool:
 
 ```bash
 uv tool install mogs
 ```
 
 The command is `mogs`.
+It needs `uv` either way: `mogs edit` and `mogs build` use it to set up the notebook's environment (Homebrew installs it for you).
+To upgrade, run `brew upgrade mogs` or `uv tool upgrade mogs`.
 
 ## Start an assignment
 

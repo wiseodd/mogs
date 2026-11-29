@@ -20,13 +20,20 @@
 
 ## Installation
 
-Install [`uv`](https://docs.astral.sh/uv/#installation). Then:
+With [Homebrew](https://brew.sh) (macOS on Apple silicon, or Linux):
+
+```bash
+brew install wiseodd/tap/mogs
+```
+
+Or install [`uv`](https://docs.astral.sh/uv/#installation), then:
 
 ```bash
 uv tool install mogs
 ```
 
 The command is `mogs`.
+It needs `uv` either way: `mogs edit` and `mogs build` use it to set up the notebook's environment (Homebrew installs it for you).
 
 ## Usage
 
