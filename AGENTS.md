@@ -71,7 +71,7 @@ and a Gradescope autograder zip. Alpha: the API changes without deprecation.
   then publishes them all to PyPI through
   trusted publishing.
 - `docs/`: the docs site (Astro Starlight, built with Bun), deployed to
-  https://mogs.kristia.de by `.github/workflows/docs.yml`. Pages
+  https://mogs.kristia.de by Cloudflare's Git integration. Pages
   are `docs/src/content/docs/` (`index.md`, `instructors.md`,
   `students.md`). The README stays short and links there.
 
