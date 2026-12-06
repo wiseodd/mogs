@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mogs",
+  "account_id": "f87068a372ebc51412b4a8991a415549",
+  "compatibility_date": "2026-12-01",
+  // Static-only Worker: no script, just the built site.
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "mogs.kristia.de", "custom_domain": true }
+  ]
+}
