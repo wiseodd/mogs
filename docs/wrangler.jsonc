@@ -5,6 +5,8 @@
   "compatibility_date": "2026-12-01",
   // Preview builds of other branches get a workers.dev preview URL.
   "preview_urls": true,
+  // Non-production builds deploy with `wrangler preview`, which needs this block (empty is fine).
+  "previews": {},
   // Static-only Worker: no script, just the built site.
   "assets": {
     "directory": "./dist",
